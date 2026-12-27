@@ -1255,6 +1255,105 @@ ShengFindBestEfiInDir (IN EFI_FILE_PROTOCOL *Dir, OUT CHAR8 *OutFileName, IN UIN
 }
 
 /* Full-screen GOP Sharky Boot Menu using dynamic Inter ASCII labels. */
+/* Load optional full-screen photo backdrop from \sharky-bg.bmp (24/32-bit,
+ * uncompressed). Registered with the card renderer; any failure is silent and
+ * the menu simply keeps its solid matte canvas. */
+STATIC VOID
+ShengLoadBmpBackdrop (
+  VOID
+  )
+{
+  EFI_HANDLE *Handles     = NULL;
+  UINTN       HandleCount = 0;
+  EFI_STATUS  Status;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &HandleCount, &Handles);
+  if (EFI_ERROR (Status) || Handles == NULL) {
+    return;
+  }
+
+  for (UINTN I = 0; I < HandleCount; I++) {
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs   = NULL;
+    EFI_FILE_PROTOCOL               *Root = NULL;
+    EFI_FILE_PROTOCOL               *File = NULL;
+    UINT8                            Hdr[64];
+    UINTN                            HdrSz = sizeof (Hdr);
+    UINT32                           OffBits;
+    UINT32                           HdrSize;
+    INT32                            BmpW;
+    INT32                            BmpH;
+    UINT16                           Bits;
+    UINT32                           Compress;
+
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[I], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) { continue; }
+    if (EFI_ERROR (Fs->OpenVolume (Fs, &Root))) { continue; }
+    if (EFI_ERROR (Root->Open (Root, &File, L"\\sharky-bg.bmp", EFI_FILE_MODE_READ, 0))) {
+      Root->Close (Root);
+      continue;
+    }
+
+    if (!EFI_ERROR (File->Read (File, &HdrSz, Hdr)) && HdrSz >= 54U && Hdr[0] == 'B' && Hdr[1] == 'M') {
+      CopyMem (&OffBits,  Hdr + 10, sizeof (OffBits));
+      CopyMem (&HdrSize,  Hdr + 14, sizeof (HdrSize));
+      CopyMem (&BmpW,     Hdr + 18, sizeof (BmpW));
+      CopyMem (&BmpH,     Hdr + 22, sizeof (BmpH));
+      CopyMem (&Bits,     Hdr + 28, sizeof (Bits));
+      CopyMem (&Compress, Hdr + 30, sizeof (Compress));
+
+      {
+        BOOLEAN TopDown = (BmpH < 0) ? TRUE : FALSE;
+        UINT32  Width   = (BmpW > 0) ? (UINT32)BmpW : 0U;
+        UINT32  Height  = (UINT32)(TopDown ? -BmpH : BmpH);
+
+        if (HdrSize >= 40U && Width > 0U && Height > 0U && Width <= 8192U && Height <= 8192U &&
+            (Bits == 24U || Bits == 32U) && Compress == 0U) {
+          UINT32  Bpp    = (UINT32)Bits / 8U;
+          UINT64  Stride = (((UINT64)Width * (UINT64)Bits + 31U) / 32U) * 4U;
+          UINT64  Bytes  = Stride * (UINT64)Height;
+          UINT8  *Raw    = NULL;
+          UINT32 *Out    = NULL;
+
+          if (Bytes <= (UINT64)(64U * 1024U * 1024U)) {
+            Raw = AllocatePool ((UINTN)Bytes);
+            Out = AllocatePool ((UINTN)((UINT64)Width * (UINT64)Height * sizeof (UINT32)));
+          }
+          if (Raw != NULL && Out != NULL) {
+            UINTN Want = (UINTN)Bytes;
+            File->SetPosition (File, (UINT64)OffBits);
+            if (!EFI_ERROR (File->Read (File, &Want, Raw)) && Want == (UINTN)Bytes) {
+              for (UINT32 Y = 0U; Y < Height; Y++) {
+                UINT32       SrcRow = TopDown ? Y : (Height - 1U - Y);
+                CONST UINT8 *Src    = Raw + (UINTN)SrcRow * (UINTN)Stride;
+                UINT32      *Dst    = Out + (UINTN)Y * (UINTN)Width;
+                for (UINT32 X = 0U; X < Width; X++) {
+                  UINT8 B = Src[(UINTN)X * Bpp + 0U];
+                  UINT8 G = Src[(UINTN)X * Bpp + 1U];
+                  UINT8 R = Src[(UINTN)X * Bpp + 2U];
+                  Dst[X] = ((UINT32)R << 16) | ((UINT32)G << 8) | (UINT32)B;
+                }
+              }
+              SharkyMenuSetBackdrop (Out, Width, Height);
+              /* Out stays allocated for the menu lifetime, freed implicitly on exit. */
+            } else {
+              FreePool (Out);
+            }
+          } else {
+            if (Raw != NULL) { FreePool (Raw); }
+            if (Out != NULL) { FreePool (Out); }
+          }
+          if (Raw != NULL) { FreePool (Raw); }
+        }
+      }
+    }
+
+    File->Close (File);
+    Root->Close (Root);
+    break;
+  }
+
+  FreePool (Handles);
+}
+
 STATIC UINT32
 ShengShowDynamicBootMenu (
   IN CONST SHARKY_MENU_ITEM *Items,
@@ -1352,6 +1451,10 @@ ShengShowDynamicBootMenu (
         UseBltOnly = TRUE;
       }
     }
+  }
+
+  if (UseGop) {
+    ShengLoadBmpBackdrop ();
   }
 
   UINT32  Selected = DefaultIndex;

@@ -353,6 +353,65 @@ SharkyComputeLayout (sharky_u32 Width, sharky_u32 Height, SHARKY_MENU_LAYOUT *Ou
 }
 
 /* Fill a clipped rectangle with a solid color. */
+/* ---- Optional photo backdrop (\sharky-bg.bmp loaded by the boot manager) ---- */
+
+static const sharky_u32 *gSharkyBackdrop  = NULL;
+static sharky_u32        gSharkyBdWidth   = 0u;
+static sharky_u32        gSharkyBdHeight  = 0u;
+
+/* Register a top-down 0x00RRGGBB pixel buffer as the full-screen backdrop.
+ * Passing NULL restores the solid matte canvas look. */
+static inline void
+SharkyMenuSetBackdrop (
+  const sharky_u32 *RgbTopDown,
+  sharky_u32        Width,
+  sharky_u32        Height
+  )
+{
+  if (RgbTopDown == NULL || Width == 0u || Height == 0u) {
+    gSharkyBackdrop = NULL;
+    gSharkyBdWidth  = 0u;
+    gSharkyBdHeight = 0u;
+    return;
+  }
+  gSharkyBackdrop = RgbTopDown;
+  gSharkyBdWidth  = Width;
+  gSharkyBdHeight = Height;
+}
+
+/* Canvas pixel at (X,Y): backdrop sample when a wallpaper is registered,
+ * otherwise the classic solid SHARKY_COL_CANVAS. */
+static inline sharky_u32
+SharkyCanvasPixel (
+  const SHARKY_FB *Fb,
+  sharky_i32       X,
+  sharky_i32       Y
+  )
+{
+  sharky_i32 Sx;
+  sharky_i32 Sy;
+
+  if (gSharkyBackdrop == NULL || Fb == NULL || Fb->Width == 0u || Fb->Height == 0u) {
+    return SharkyPackHex ((Fb != NULL) ? Fb->Format : SharkyPixelBgrx, SHARKY_COL_CANVAS);
+  }
+  if (Fb->Width == gSharkyBdWidth && Fb->Height == gSharkyBdHeight) {
+    Sx = X;
+    Sy = Y;
+  } else {
+    Sx = (sharky_i32)(((sharky_i64)X * (sharky_i64)gSharkyBdWidth) / (sharky_i64)Fb->Width);
+    Sy = (sharky_i32)(((sharky_i64)Y * (sharky_i64)gSharkyBdHeight) / (sharky_i64)Fb->Height);
+  }
+  if (Sx < 0) { Sx = 0; }
+  if (Sy < 0) { Sy = 0; }
+  if (Sx >= (sharky_i32)gSharkyBdWidth)  { Sx = (sharky_i32)gSharkyBdWidth - 1; }
+  if (Sy >= (sharky_i32)gSharkyBdHeight) { Sy = (sharky_i32)gSharkyBdHeight - 1; }
+
+  return SharkyPackHex (
+           Fb->Format,
+           gSharkyBackdrop[(sharky_usize)Sy * (sharky_usize)gSharkyBdWidth + (sharky_usize)Sx] & 0x00FFFFFFu
+           );
+}
+
 static inline void
 SharkyFillRectSolid (const SHARKY_FB *Fb, sharky_i32 X, sharky_i32 Y, sharky_i32 W, sharky_i32 H, sharky_u32 RgbHex)
 {
@@ -795,8 +854,6 @@ SharkyDrawCard (
   sharky_u32 BgHex = IsSelected ? SHARKY_COL_CARD_SEL_BG : SHARKY_COL_CARD_UNS_BG;
   sharky_u32 BdHex = IsSelected ? SHARKY_COL_CARD_SEL_BD : SHARKY_COL_CARD_UNS_BD;
   sharky_u32 TxHex = IsSelected ? SHARKY_COL_CARD_SEL_TX : SHARKY_COL_CARD_UNS_TX;
-  sharky_u32 CanvasPx = SharkyPackHex (Fb->Format, SHARKY_COL_CANVAS);
-
   sharky_i64 Cx256 = ((sharky_i64)R->X * 2 + (sharky_i64)R->W) << 7;
   sharky_i64 Cy256 = ((sharky_i64)R->Y * 2 + (sharky_i64)R->H) << 7;
   sharky_i64 Hx256 = (sharky_i64)R->W << 7;
@@ -860,6 +917,7 @@ SharkyDrawCard (
         continue;
       }
 
+      sharky_u32 CanvasPx = SharkyCanvasPixel (Fb, Px, Py);
       sharky_i64 D = SharkyRoundedRectSdf256 (Px, Py, Cx256, Cy256, Hx256, Hy256, Rad256);
       sharky_i32 OuterCov = SharkyClampCov255 (D);
       if (OuterCov == 0) {
@@ -956,7 +1014,6 @@ SharkyMenuUpdateHairline (
     return;
   }
 
-  sharky_u32 CanvasPx = SharkyPackHex (Fb->Format, SHARKY_COL_CANVAS);
   sharky_i64 Cx256  = ((sharky_i64)R->X * 2 + (sharky_i64)R->W) << 7;
   sharky_i64 Cy256  = ((sharky_i64)R->Y * 2 + (sharky_i64)R->H) << 7;
   sharky_i64 Hx256  = (sharky_i64)R->W << 7;
@@ -979,6 +1036,7 @@ SharkyMenuUpdateHairline (
   for (sharky_i32 Py = DirtyY0; Py < DirtyY1; Py++) {
     sharky_u32 *Row = Fb->Pixels + (sharky_usize)Py * (sharky_usize)Fb->Stride;
     for (sharky_i32 Px = DirtyX0; Px < DirtyX1; Px++) {
+      sharky_u32 CanvasPx = SharkyCanvasPixel (Fb, Px, Py);
       sharky_i64 D = SharkyRoundedRectSdf256 (Px, Py, Cx256, Cy256, Hx256, Hy256, Rad256);
       sharky_i32 OuterCov = SharkyClampCov255 (D);
       if (OuterCov == 0) {
@@ -1072,8 +1130,13 @@ SharkyMenuRenderDynamic (
   SHARKY_MENU_LAYOUT *L = (OutLayout != NULL) ? OutLayout : &Local;
   SharkyComputeLayoutDynamic (Fb->Width, Fb->Height, ItemCount, Labels, L);
 
-  /* 1. Fill 100% of screen with solid deep matte obsidian (#0B0D12) */
-  SharkyFillRectSolid (Fb, 0, 0, (sharky_i32)Fb->Width, (sharky_i32)Fb->Height, SHARKY_COL_CANVAS);
+  /* 1. Fill 100% of screen: photo backdrop when present, else matte #0B0D12 */
+  for (sharky_u32 Y = 0u; Y < Fb->Height; Y++) {
+    sharky_u32 *Row = Fb->Pixels + (sharky_usize)Y * (sharky_usize)Fb->Stride;
+    for (sharky_u32 X = 0u; X < Fb->Width; X++) {
+      Row[X] = SharkyCanvasPixel (Fb, (sharky_i32)X, (sharky_i32)Y);
+    }
+  }
 
   /* 2. Render crisp Inter SemiBold title: "Sharky Boot Menu" */
   SharkyDrawGlyphRun (
