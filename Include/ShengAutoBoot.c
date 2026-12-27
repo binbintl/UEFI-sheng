@@ -1738,6 +1738,33 @@ ShengTryBootFromAllFs (VOID)
     SharkyCopyLabel (It->Label, sizeof (It->Label), (Cfg.FastbootLabel[0] != '\0') ? Cfg.FastbootLabel : "Fastboot");
   }
 
+  /* Presentation-only reorder: Android first, Windows second, other EFI
+   * loaders third, Fastboot last. Windows is identified by its bootmgfw.efi
+   * loader path. This does not change which entry default= selects. */
+  if (ItemCount > 1U) {
+    SHARKY_MENU_ITEM Sorted[SHARKY_MENU_MAX_ITEMS];
+    UINT32 Out = 0U;
+    for (UINT32 Pass = 0U; Pass < 4U; Pass++) {
+      for (UINT32 I = 0U; I < ItemCount; I++) {
+        UINT32 Rank;
+        if (Items[I].Action == SharkyActionHyperOs) {
+          Rank = 0U;
+        } else if (Items[I].Action == SharkyActionEfi &&
+                   SharkyStrCaseContains (Items[I].EfiPathAscii, "bootmgfw")) {
+          Rank = 1U;
+        } else if (Items[I].Action == SharkyActionEfi) {
+          Rank = 2U;
+        } else {
+          Rank = 3U;
+        }
+        if (Rank == Pass && Out < SHARKY_MENU_MAX_ITEMS) {
+          Sorted[Out++] = Items[I];
+        }
+      }
+    }
+    CopyMem (Items, Sorted, sizeof (SHARKY_MENU_ITEM) * Out);
+  }
+
   /* Resolve optional default= selection from \sharky-boot.cfg */
   UINT32 DefaultIdx = 0U;
   if (Cfg.DefaultMatch[0] != '\0') {
